@@ -53,7 +53,6 @@
    Windows impone SM_CXMINTRACK/SM_CYMINTRACK alla finestra. */
 #define OVERLAY_LOGICAL 32
 #define OVERLAY_SRC     64   /* lato delle blob overlay_*.bgra (premoltiplicate) */
-#define TRAY_SRC        32   /* lato delle blob tray_*.bgra (alpha diretto) */
 
 #define ALPHA_MUTED     204  /* 0.8 */
 #define ALPHA_UNMUTED   64   /* 0.25 */
@@ -96,6 +95,7 @@ static HWND      g_ctrl, g_overlay, g_input;
 static HICON     g_iconMuted, g_iconUnmuted;
 static HWINEVENTHOOK g_winEventHook;
 static NOTIFYICONDATAW g_nid;
+static UINT g_taskbarCreated;    /* Explorer ha (ri)creato la barra */
 
 static const BYTE *g_ovMuted, *g_ovUnmuted;
 static Sfx  g_sfx[3];            /* 0 = mute, 1 = unmute, 2 = notifica */
@@ -294,44 +294,6 @@ static void KeyName(int scanCode, BOOL extended, wchar_t *out, int count)
 
 /* ------------------------------------------------------------------- overlay */
 
-static HICON IconFromBgra(const BYTE *bgra, int side)
-{
-    BITMAPINFO bi;
-    HDC     screen;
-    HBITMAP color, mask;
-    ICONINFO ii;
-    HICON   icon;
-    void   *bits = NULL;
-
-    if (!bgra) return NULL;
-
-    ZeroMemory(&bi, sizeof(bi));
-    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth       = side;
-    bi.bmiHeader.biHeight      = -side;      /* top-down */
-    bi.bmiHeader.biPlanes      = 1;
-    bi.bmiHeader.biBitCount    = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-
-    screen = GetDC(NULL);
-    color  = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    ReleaseDC(NULL, screen);
-    if (!color || !bits) { if (color) DeleteObject(color); return NULL; }
-
-    memcpy(bits, bgra, (size_t)side * side * 4);
-
-    mask = CreateBitmap(side, side, 1, 1, NULL);
-    ZeroMemory(&ii, sizeof(ii));
-    ii.fIcon    = TRUE;
-    ii.hbmMask  = mask;
-    ii.hbmColor = color;
-    icon = CreateIconIndirect(&ii);
-
-    DeleteObject(color);
-    DeleteObject(mask);
-    return icon;
-}
-
 static POINT OverlayPosition(int side, int m)
 {
     RECT work;
@@ -387,6 +349,38 @@ static HBITMAP OverlayScaled(const BYTE *src, int side)
         }
     }
     return bm;
+}
+
+/* Icona di tray da una blob overlay, alla dimensione esatta chiesta dalla shell. */
+static HICON IconFromOverlay(const BYTE *src, int side)
+{
+    static const BYTE noMask[OVERLAY_SRC * OVERLAY_SRC / 8] = { 0 }; /* zeri: decide l'alpha */
+    HBITMAP  color, mask;
+    BITMAP   bm;
+    ICONINFO ii;
+    HICON    icon;
+    BYTE    *px;
+    int      i, c;
+
+    color = src ? OverlayScaled(src, side) : NULL;
+    if (!color) return NULL;
+
+    /* Le icone vogliono alpha diretto, la blob e' premoltiplicata. */
+    GetObjectW(color, sizeof(bm), &bm);
+    px = (BYTE *)bm.bmBits;
+    for (i = 0; i < side * side; i++, px += 4)
+        for (c = 0; c < 3 && px[3]; c++) px[c] = (BYTE)min(255, px[c] * 255 / px[3]);
+
+    mask = CreateBitmap(side, side, 1, 1, noMask);
+    ZeroMemory(&ii, sizeof(ii));
+    ii.fIcon    = TRUE;
+    ii.hbmMask  = mask;
+    ii.hbmColor = color;
+    icon = CreateIconIndirect(&ii);
+
+    DeleteObject(color);
+    DeleteObject(mask);
+    return icon;
 }
 
 static void OverlayRedraw(void)
@@ -453,10 +447,39 @@ static void CALLBACK ForegroundChanged(HWINEVENTHOOK hook, DWORD event, HWND hwn
 
 /* -------------------------------------------------------------- tray e menu */
 
+/* Rifa' le icone se la barra delle applicazioni ha cambiato DPI: 16 px al 100%,
+   20 al 125%, 24 al 150%... cosi' Explorer non deve riscalarle. */
+static void TrayRescaleIcons(void)
+{
+    static int current;
+    HWND  taskbar = FindWindowW(L"Shell_TrayWnd", NULL);
+    UINT  dpi = taskbar ? GetDpiForWindow(taskbar) : 0;
+    HICON muted, unmuted;
+    int   side;
+
+    if (dpi == 0) dpi = GetDpiForSystem();
+    side = min(GetSystemMetricsForDpi(SM_CXSMICON, dpi), OVERLAY_SRC);
+    if (side == current) return;
+
+    muted   = IconFromOverlay(g_ovMuted, side);
+    unmuted = IconFromOverlay(g_ovUnmuted, side);
+    if (!muted || !unmuted) {   /* teniamo le vecchie, riprova il watchdog */
+        if (muted)   DestroyIcon(muted);
+        if (unmuted) DestroyIcon(unmuted);
+        return;
+    }
+    if (g_iconMuted)   DestroyIcon(g_iconMuted);
+    if (g_iconUnmuted) DestroyIcon(g_iconUnmuted);
+    g_iconMuted   = muted;
+    g_iconUnmuted = unmuted;
+    current = side;
+}
+
 /* NIM_MODIFY fallisce se l'icona non c'e': Explorer riavviato, oppure shell non
    ancora pronta quando il task ci lancia al logon. In quel caso la rimettiamo. */
 static void TrayUpdateIcon(void)
 {
+    TrayRescaleIcons();
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.hIcon  = g_isMuted ? g_iconMuted : g_iconUnmuted;
     if (!Shell_NotifyIconW(NIM_MODIFY, &g_nid))
@@ -1219,6 +1242,11 @@ static DWORD WINAPI InputThread(void *ready)
 
 static LRESULT CALLBACK CtrlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == g_taskbarCreated && msg != 0) {
+        TrayUpdateIcon();
+        return 0;
+    }
+
     switch (msg) {
     case WM_TRAY:
         if (LOWORD(lParam) == WM_RBUTTONUP || LOWORD(lParam) == WM_CONTEXTMENU)
@@ -1238,6 +1266,7 @@ static LRESULT CALLBACK CtrlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (g_popup) InvalidateRect(g_popup, NULL, FALSE);
         return 0;
 
+    case WM_DISPLAYCHANGE:
     case WM_TIMER:
         TrayUpdateIcon();
         return 0;
@@ -1279,6 +1308,11 @@ static BOOL CreateWindows(void)
     g_ctrl = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, APP_NAME,
                              WS_POPUP, 0, 0, 0, 0, NULL, NULL, g_inst, NULL);
     if (!g_ctrl) return FALSE;
+
+    /* Giriamo elevati ed Explorer no: senza il permesso esplicito UIPI scarta
+       il suo messaggio e l'icona tornerebbe solo col watchdog. */
+    g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    ChangeWindowMessageFilterEx(g_ctrl, g_taskbarCreated, MSGFLT_ALLOW, NULL);
 
     wc.lpfnWndProc   = OverlayProc;
     wc.lpszClassName = L"MuteMeOverlay";
@@ -1327,8 +1361,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR cmdLine, int show)
 
     g_ovMuted   = LoadAsset(IDR_OVERLAY_MUTED, NULL);
     g_ovUnmuted = LoadAsset(IDR_OVERLAY_UNMUTED, NULL);
-    g_iconMuted   = IconFromBgra(LoadAsset(IDR_TRAY_MUTED, NULL), TRAY_SRC);
-    g_iconUnmuted = IconFromBgra(LoadAsset(IDR_TRAY_UNMUTED, NULL), TRAY_SRC);
     SfxInit();
 
     if (!CreateWindows()) return 1;

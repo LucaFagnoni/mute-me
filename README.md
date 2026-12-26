@@ -72,4 +72,4 @@ src\build.bat
 *   **Audio:** WASAPI `IAudioEndpointVolume::SetMute` for the microphone; `PlaySound` with `SND_SYSTEM` for feedback, with PCM byte scaling for volume.
 *   **Assets:** icons pre-rendered to premultiplied BGRA and embedded as `RCDATA`, so no image decoder is linked in.
 *   **Always on top:** `SetWinEventHook` on `EVENT_SYSTEM_FOREGROUND`, no polling timer.
-*   **Self-healing:** a 5 s watchdog timer re-registers raw input and re-adds the tray icon if Explorer dropped it.
+*   **Self-healing:** a 5 s watchdog timer re-registers raw input and re-adds the tray icon if Explorer dropped it (immediately when Explorer restarts). The icon is rendered at the exact size the taskbar DPI calls for.

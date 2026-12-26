@@ -5,9 +5,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File src/tools/make-assets.ps1
 #
-# Le due destinazioni vogliono convenzioni di alpha diverse:
+# Alpha premoltiplicato; le icone di tray si ricavano da qui a runtime:
 #   overlay_*.bgra  64x64  premoltiplicato   -> UpdateLayeredWindow con AC_SRC_ALPHA
-#   tray_*.bgra     32x32  alpha diretto     -> CreateIconIndirect
 
 Add-Type -AssemblyName System.Drawing
 
@@ -57,5 +56,4 @@ function Export-Bgra {
 
 foreach ($state in @("muted", "unmuted")) {
     Export-Bgra "$art\$state.png" 64 "$out\overlay_$state.bgra" $true
-    Export-Bgra "$art\$state.png" 32 "$out\tray_$state.bgra"    $false
 }

@@ -6,8 +6,6 @@ IDI_APPICON          ICON   "assets/appicon.ico"
 
 IDR_OVERLAY_MUTED    RCDATA "assets/overlay_muted.bgra"
 IDR_OVERLAY_UNMUTED  RCDATA "assets/overlay_unmuted.bgra"
-IDR_TRAY_MUTED       RCDATA "assets/tray_muted.bgra"
-IDR_TRAY_UNMUTED     RCDATA "assets/tray_unmuted.bgra"
 IDR_WAV_MUTE         RCDATA "assets/mute.wav"
 IDR_WAV_UNMUTE       RCDATA "assets/unmute.wav"
 IDR_WAV_NOTI         RCDATA "assets/notification.wav"
